@@ -1,60 +1,19 @@
-
-from docx import Document
+import unittest
 
 from extractors.docx_extractor import DOCXExtractor
 
 
-# Create sample DOCX document
-document = Document()
-
-document.add_heading("Employee Information", level=1)
-
-document.add_paragraph("This is a DocuStruct extraction test.")
-
-document.add_paragraph("Employee: John Smith")
-
-# Create a table
-table = document.add_table(rows=1, cols=3)
-
-table.style = "Table Grid"
-
-headers = ["Name", "Age", "Department"]
-
-for index, header in enumerate(headers):
-    table.rows[0].cells[index].text = header
-
-row = table.add_row().cells
-
-row[0].text = "John Smith"
-row[1].text = "25"
-row[2].text = "Engineering"
-
-# Save document
-document.save("sample.docx")
+class TestDOCXExtractor(unittest.TestCase):
+    def test_sample_docx_extraction_and_tables(self):
+        res = DOCXExtractor("sample.docx").extract_text()
+        self.assertEqual(res["file_name"], "sample.docx")
+        self.assertGreaterEqual(res["total_paragraphs"], 3)
+        self.assertEqual(res["total_tables"], 1)
+        self.assertEqual(res["tables"][0]["rows"][0], ["Name", "Age", "Department"])
+        self.assertGreater(len(res["ordered_blocks"]), 0)
+        self.assertEqual(len(res["profiled_tables"]), 1)
+        self.assertEqual(res["profiled_tables"][0]["column_types"]["Age"], "integer")
 
 
-# Extract document
-extractor = DOCXExtractor("sample.docx")
-
-result = extractor.extract_text()
-
-
-# Display results
-print("DOCX EXTRACTION SUCCESSFUL")
-
-print("File:", result["file_name"])
-
-print("Total paragraphs:", result["total_paragraphs"])
-
-print("Total tables:", result["total_tables"])
-
-print("\nPARAGRAPHS:")
-
-for paragraph in result["paragraphs"]:
-    print(paragraph)
-
-print("\nTABLES:")
-
-for table in result["tables"]:
-    for row in table["rows"]:
-        print(row)
+if __name__ == "__main__":
+    unittest.main()

@@ -1,68 +1,51 @@
+import tempfile
+import unittest
+from pathlib import Path
 
-from PIL import Image, ImageDraw
+import pymupdf
 
+from core.runtime import find_tesseract_executable
 from extractors.image_extractor import ImageExtractor
 
 
-# Create a blank white image
-image = Image.new(
-    "RGB",
-    (1000, 500),
-    "white"
-)
+class TestImageExtractor(unittest.TestCase):
+    def test_sample_png_ocr_and_tsv_stats(self):
+        if not find_tesseract_executable():
+            self.skipTest("Tesseract executable not installed")
+        res = ImageExtractor("sample.png").extract_text()
+        self.assertEqual(res["file_name"], "sample.png")
+        self.assertGreater(res["total_characters"], 10)
+        self.assertGreater(res["average_confidence"], 50.0)
+        self.assertGreater(len(res["recognized_words"]), 3)
+        self.assertGreater(len(res["lines"]), 1)
+        self.assertIn("INV-101", res["extracted_text"])
 
-draw = ImageDraw.Draw(image)
+    def test_rendered_synthetic_png_ocr(self):
+        if not find_tesseract_executable():
+            self.skipTest("Tesseract executable not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = pymupdf.open()
+            page = doc.new_page(width=900, height=280)
+            page.insert_text((40, 100), "EXPERIMENT REPORT 2026", fontsize=26)
+            page.insert_text((40, 160), "DOI: 10.1000/xyz123", fontsize=22)
+            png_path = Path(tmp) / "synthetic.png"
+            page.get_pixmap(dpi=150).save(str(png_path))
+            doc.close()
 
-# Add text to the image
-draw.text(
-    (50, 50),
-    "DOCUSTRUCT OCR TEST",
-    fill="black"
-)
+            res = ImageExtractor(png_path).extract_text()
+            self.assertIn("EXPERIMENT", res["extracted_text"].upper())
+            self.assertIn("mean", res["confidence_stats"])
 
-draw.text(
-    (50, 120),
-    "Name: John Smith",
-    fill="black"
-)
-
-draw.text(
-    (50, 180),
-    "Invoice Number: INV-101",
-    fill="black"
-)
-
-draw.text(
-    (50, 240),
-    "Total Amount: 52000",
-    fill="black"
-)
-
-# Save sample image
-image.save("sample.png")
-
-
-# Initialize extractor
-extractor = ImageExtractor("sample.png")
-
-# Extract information
-result = extractor.extract_text()
+    def test_tsv_parser_handles_unclosed_quote_characters(self):
+        tsv = (
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+            "5\t1\t1\t1\t1\t1\t10\t10\t20\t12\t92.5\t\"Hello\n"
+            "5\t1\t1\t1\t1\t2\t35\t10\t25\t12\t94.0\tWorld\n"
+        )
+        parsed = ImageExtractor._parse_tsv_output(tsv)
+        self.assertEqual(parsed["extracted_text"], "\"Hello World")
+        self.assertEqual(len(parsed["recognized_words"]), 2)
 
 
-# Display results
-print("OCR EXTRACTION SUCCESSFUL")
-
-print("File:", result["file_name"])
-
-print("Extracted text:")
-print(result["extracted_text"])
-
-print(
-    "Total characters:",
-    result["total_characters"]
-)
-
-print(
-    "Average confidence:",
-    result["average_confidence"]
-)
+if __name__ == "__main__":
+    unittest.main()

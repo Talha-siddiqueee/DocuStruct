@@ -6,3 +6,13 @@ pillow
 pytesseract
 opencv-python
 streamlit
+starlette
+uvicorn
+python-multipart
+networkx
+pytest
+starlette
+uvicorn
+python-multipart
+networkx
+pytest
