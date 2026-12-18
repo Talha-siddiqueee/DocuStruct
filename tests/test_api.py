@@ -127,6 +127,55 @@ class TestRESTAPI(unittest.TestCase):
         self.assertEqual(status_q, 200)
         self.assertGreaterEqual(json.loads(body_q)["total_hits"], 1)
 
+    def test_ml_classification_semantic_search_qa_and_clusters_endpoints(self):
+        docs = [
+            ("inv.txt", b"INVOICE INV-801\nTotal Amount Due: $1,420.00\nPayment Date: 2026-10-12\n"),
+            ("paper.txt", b"Abstract. Transformer neural embeddings improve retrieval precision on benchmark datasets.\n"),
+            ("legal.txt", b"Whereas the Borrower shall indemnify Northwind Corp. pursuant to arbitration clause.\n"),
+        ]
+        for fname, content in docs:
+            headers, body_bytes = _multipart_file("file", fname, content)
+            status, _, _ = asyncio.run(_call_asgi("POST", "/extract", headers=headers, body=body_bytes))
+            self.assertEqual(status, 200)
+
+        st_sem, _, body_sem = asyncio.run(_call_asgi("GET", "/corpus/semantic-search", query=b"q=transformer+retrieval&mode=hybrid"))
+        self.assertEqual(st_sem, 200)
+        sem_data = json.loads(body_sem)
+        self.assertGreaterEqual(sem_data["total_hits"], 1)
+        self.assertEqual(sem_data["hits"][0]["file_name"], "paper.txt")
+
+        st_qa, _, body_qa = asyncio.run(_call_asgi("GET", "/corpus/qa", query=b"q=How+much+is+the+invoice+amount+due"))
+        self.assertEqual(st_qa, 200)
+        qa_data = json.loads(body_qa)
+        self.assertIn("$1,420.00", qa_data["answer"])
+
+        st_clu, _, body_clu = asyncio.run(_call_asgi("GET", "/corpus/clusters", query=b"k=2"))
+        self.assertEqual(st_clu, 200)
+        clu_data = json.loads(body_clu)
+        self.assertEqual(clu_data["clustering"]["k"], 2)
+
+        ml_payload = json.dumps({"text": "Whereas the Borrower covenants pursuant to Section 5 indemnification", "file_extension": ".txt"}).encode("utf-8")
+        st_ml, _, body_ml = asyncio.run(
+            _call_asgi("POST", "/ml/classify", headers=[(b"content-type", b"application/json")], body=ml_payload)
+        )
+        self.assertEqual(st_ml, 200)
+        ml_data = json.loads(body_ml)
+        self.assertEqual(ml_data["hybrid_classification"]["predicted_domain"], "legal_contract")
+        self.assertEqual(ml_data["tone_modality"]["dominant_modality"], "prescriptive_legal")
+
+        # Direct SQL conversion via /extract?format=sql and /convert/sql
+        csv_h, csv_b = _multipart_file("file", "items.csv", b"item,qty,price\nPen,3,$2.50\nNotebook,2,$5.00\n")
+        st_sql1, hdr_sql1, body_sql1 = asyncio.run(_call_asgi("POST", "/extract", query=b"format=sql&dialect=sqlite", headers=csv_h, body=csv_b))
+        self.assertEqual(st_sql1, 200)
+        self.assertIn("application/sql", hdr_sql1["content-type"])
+        self.assertIn('CREATE TABLE IF NOT EXISTS "items"', body_sql1.decode("utf-8"))
+
+        st_sql2, hdr_sql2, body_sql2 = asyncio.run(_call_asgi("POST", "/convert/sql", query=b"dialect=postgresql&tables_only=true", headers=csv_h, body=csv_b))
+        self.assertEqual(st_sql2, 200)
+        self.assertIn("items.sql", hdr_sql2["content-disposition"])
+        self.assertIn("DOUBLE PRECISION", body_sql2.decode("utf-8"))
+        self.assertNotIn("docustruct_documents", body_sql2.decode("utf-8"))
+
     def test_extract_missing_file_returns_400(self):
         boundary = "----EmptyBoundary"
         multipart_body = f"--{boundary}--\r\n".encode("utf-8")

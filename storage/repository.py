@@ -13,9 +13,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from ml.clustering import cluster_documents, detect_anomalies
+from ml.embeddings import (
+    SemanticEmbedder,
+    answer_question_over_passages,
+    cosine_similarity,
+)
+
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 DEFAULT_DB_PATH = Path("output") / "docustruct_corpus.db"
+_EMBEDDER = SemanticEmbedder(dim=192)
 
 
 def _tokenize(text: str) -> List[str]:
@@ -80,9 +88,16 @@ class CorpusRepository:
                     normalized_value TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                    chunk_row_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+                    doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    vector_json TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(sha256);
                 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
                 CREATE INDEX IF NOT EXISTS idx_entities_norm ON entities(entity_type, normalized_value);
+                CREATE INDEX IF NOT EXISTS idx_chunk_emb_doc ON chunk_embeddings(doc_id);
                 """
             )
 
@@ -167,7 +182,7 @@ class CorpusRepository:
             conn.execute("DELETE FROM entities WHERE doc_id = ?", (doc_id,))
 
             for chk in ir.get("chunks", []):
-                conn.execute(
+                cur = conn.execute(
                     """
                     INSERT INTO chunks (doc_id, chunk_id, chunk_type, section_path, text, token_count)
                     VALUES (?, ?, ?, ?, ?, ?)
@@ -180,6 +195,15 @@ class CorpusRepository:
                         chk["text"],
                         int(chk.get("estimated_tokens", 1)),
                     ),
+                )
+                chunk_row_id = int(cur.lastrowid)
+                vec = _EMBEDDER.embed(chk["text"])
+                conn.execute(
+                    """
+                    INSERT INTO chunk_embeddings (chunk_row_id, doc_id, vector_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    (chunk_row_id, doc_id, json.dumps(vec)),
                 )
 
             for etype, eval_raw, eval_norm in self._extract_indexable_entities(ir):
@@ -379,3 +403,165 @@ class CorpusRepository:
             "removed_entities": sorted(ents_a - ents_b),
             "unified_diff": diff_lines[:150],
         }
+
+    def search_semantic(self, query: str, *, top_k: int = 10, min_similarity: float = 0.05) -> List[Dict[str, Any]]:
+        """Rank persisted RAG chunks by local dense semantic vector cosine similarity."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        q_vec = _EMBEDDER.embed(q)
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.id AS chunk_row_id, c.doc_id, c.chunk_id, c.chunk_type, c.section_path, c.text,
+                       d.file_name, d.domain, d.fidelity_grade, ce.vector_json
+                FROM chunks c
+                JOIN documents d ON d.id = c.doc_id
+                LEFT JOIN chunk_embeddings ce ON ce.chunk_row_id = c.id
+                """
+            ).fetchall()
+
+            results: List[Dict[str, Any]] = []
+            missing_vectors: List[tuple[int, int, str]] = []
+            for r in rows:
+                if r["vector_json"]:
+                    vec = json.loads(r["vector_json"])
+                else:
+                    vec = _EMBEDDER.embed(r["text"])
+                    missing_vectors.append((int(r["chunk_row_id"]), int(r["doc_id"]), json.dumps(vec)))
+
+                sim = cosine_similarity(q_vec, vec)
+                if sim >= min_similarity:
+                    text = r["text"]
+                    snippet = text if len(text) <= 280 else text[:277] + "..."
+                    results.append(
+                        {
+                            "doc_id": int(r["doc_id"]),
+                            "file_name": r["file_name"],
+                            "domain": r["domain"],
+                            "fidelity_grade": r["fidelity_grade"],
+                            "chunk_id": r["chunk_id"],
+                            "chunk_type": r["chunk_type"],
+                            "section_path": json.loads(r["section_path"]),
+                            "score": round(sim, 4),
+                            "semantic_similarity": round(sim, 4),
+                            "matched_terms": [],
+                            "snippet": snippet,
+                            "text": text,
+                        }
+                    )
+
+            for row_id, did, vjson in missing_vectors:
+                conn.execute(
+                    "INSERT OR IGNORE INTO chunk_embeddings (chunk_row_id, doc_id, vector_json) VALUES (?, ?, ?)",
+                    (row_id, did, vjson),
+                )
+
+        results.sort(key=lambda x: x["score"], reverse=True)
+        return results[:top_k]
+
+    def search_hybrid(self, query: str, *, top_k: int = 10, semantic_weight: float = 0.5) -> List[Dict[str, Any]]:
+        """Fuse Okapi BM25 and dense semantic cosine retrieval via Reciprocal Rank Fusion + score blending."""
+        q = (query or "").strip()
+        if not q:
+            return []
+
+        bm25_hits = self.search_bm25(q, top_k=max(20, top_k * 3))
+        sem_hits = self.search_semantic(q, top_k=max(20, top_k * 3), min_similarity=0.02)
+        if not bm25_hits and not sem_hits:
+            return []
+
+        max_bm25 = max((h["score"] for h in bm25_hits), default=1.0) or 1.0
+        merged: Dict[tuple[int, str], Dict[str, Any]] = {}
+
+        # Lookup full chunk text for BM25 hits when needed
+        for rank, hit in enumerate(bm25_hits, start=1):
+            key = (hit["doc_id"], hit["chunk_id"])
+            rrf = (1.0 - semantic_weight) / (30.0 + rank)
+            norm_b = hit["score"] / max_bm25
+            merged[key] = {
+                **hit,
+                "bm25_score": hit["score"],
+                "semantic_similarity": 0.0,
+                "_rrf": rrf,
+                "_blend": (1.0 - semantic_weight) * norm_b,
+            }
+
+        for rank, hit in enumerate(sem_hits, start=1):
+            key = (hit["doc_id"], hit["chunk_id"])
+            rrf = semantic_weight / (30.0 + rank)
+            if key in merged:
+                merged[key]["semantic_similarity"] = hit["semantic_similarity"]
+                merged[key]["text"] = hit.get("text") or merged[key].get("text") or merged[key]["snippet"]
+                merged[key]["_rrf"] += rrf
+                merged[key]["_blend"] += semantic_weight * hit["semantic_similarity"]
+            else:
+                merged[key] = {
+                    **hit,
+                    "bm25_score": 0.0,
+                    "_rrf": rrf,
+                    "_blend": semantic_weight * hit["semantic_similarity"],
+                }
+
+        ranked: List[Dict[str, Any]] = []
+        for item in merged.values():
+            fused = 0.65 * item["_blend"] + 0.35 * min(1.0, item["_rrf"] * 30.0)
+            item["score"] = round(fused, 4)
+            item.pop("_rrf", None)
+            item.pop("_blend", None)
+            ranked.append(item)
+
+        ranked.sort(key=lambda x: x["score"], reverse=True)
+        return ranked[:top_k]
+
+    def answer_question(self, question: str, *, top_k: int = 5) -> Dict[str, Any]:
+        """Run Hybrid RAG retrieval and grounded extractive Q&A over the persisted corpus."""
+        passages = self.search_hybrid(question, top_k=top_k)
+        # Ensure full chunk text is available for sentence scoring
+        with self._connect() as conn:
+            for p in passages:
+                if "text" not in p:
+                    row = conn.execute(
+                        "SELECT text FROM chunks WHERE doc_id = ? AND chunk_id = ?",
+                        (p["doc_id"], p["chunk_id"]),
+                    ).fetchone()
+                    if row is not None:
+                        p["text"] = row["text"]
+        qa = answer_question_over_passages(question, passages, embedder=_EMBEDDER)
+        qa["retrieved_passages"] = [
+            {k: v for k, v in p.items() if k != "text"}
+            for p in passages
+        ]
+        return qa
+
+    def _load_corpus_ml_docs(self) -> List[Dict[str, Any]]:
+        docs = self.list_documents(limit=500)
+        payloads: List[Dict[str, Any]] = []
+        for d in docs:
+            full = self.get_document(int(d["id"]))
+            if not full:
+                continue
+            ir = full.get("ir", {})
+            lex = ir.get("analytics", {}).get("lexical", {})
+            prov = ir.get("provenance", {})
+            payloads.append(
+                {
+                    "doc_id": int(d["id"]),
+                    "file_name": d["file_name"],
+                    "domain": d["domain"],
+                    "fidelity_score": float(d["fidelity_score"]),
+                    "shannon_entropy_bits": float(lex.get("shannon_entropy_bits", 4.0)),
+                    "signature_match": prov.get("signature_match", True),
+                    "text": ir.get("cleaned_text", ""),
+                }
+            )
+        return payloads
+
+    def cluster_corpus(self, *, n_clusters: Optional[int] = None) -> Dict[str, Any]:
+        """Cluster persisted documents using Spherical K-Means++."""
+        return cluster_documents(self._load_corpus_ml_docs(), n_clusters=n_clusters)
+
+    def detect_corpus_anomalies(self, *, z_threshold: float = 1.8) -> Dict[str, Any]:
+        """Detect semantic or quality-metric anomalies across persisted documents."""
+        return detect_anomalies(self._load_corpus_ml_docs(), z_threshold=z_threshold)

@@ -25,8 +25,11 @@ DocuStruct ingests heterogeneous, unstructured documents across 18 file formats 
 | **FR-08** | Extract and normalize emails, E.164/regional phones, ISO-8601 dates, currencies, percentages, URLs, DOIs, arXiv IDs, reference IDs, and key-value pairs; support custom target schema mapping. | `processing/information_extractor.py`, `processing/schema_mapper.py` |
 | **FR-09** | Compute Shannon lexical entropy, readability scores (Flesch-Kincaid, Coleman-Liau, ARI), zero-shot domain probabilities, TextRank keyphrases/summaries, co-occurrence knowledge graphs, RAG semantic chunks, and 4-axis Extraction Fidelity Scores. | `processing/scientific_analyzer.py` |
 | **FR-10** | Persist extracted documents, chunks, and normalized entities in SQLite with SHA-256 deduplication caching, Okapi BM25 cross-document search, entity cross-linking, and structural diffing. | `storage/repository.py` |
-| **FR-11** | Export Canonical IR JSON, Reconstructed Markdown, RAG JSONL, Knowledge Graph JSON, and Table CSV. | `processing/exporters.py` |
-| **FR-12** | Expose interactive Streamlit workbench UI, CLI (`doctor`, `extract`, `serve`, `benchmark`), and Starlette ASGI REST API (`/health`, `/capabilities`, `/openapi.json`, `/docs`, `/extract`, `/extract/batch`, `/extract/template`, `/corpus`, `/corpus/search`, `/corpus/diff`). | `app.py`, `cli.py`, `api.py` |
+| **FR-11** | Export Canonical IR JSON, Reconstructed Markdown, RAG JSONL, Knowledge Graph JSON, Table CSV, and executable SQL (`.sql` across SQLite, PostgreSQL, and MySQL dialects). | `processing/exporters.py` |
+| **FR-12** | Expose interactive Streamlit workbench UI, CLI (`doctor`, `extract`, `to-sql`, `serve`, `benchmark`, `ask`, `cluster`, `train`), and Starlette ASGI REST API (`/health`, `/capabilities`, `/openapi.json`, `/docs`, `/extract`, `/extract/batch`, `/extract/template`, `/convert/sql`, `/corpus`, `/corpus/search`, `/corpus/semantic-search`, `/corpus/qa`, `/corpus/clusters`, `/corpus/diff`, `/ml/classify`). | `app.py`, `cli.py`, `api.py` |
+| **FR-13** | Train and execute a TF-IDF Multinomial Naive Bayes hybrid document classifier with JSON persistence (`fit`/`partial_fit`) and explainable per-prediction feature weights. | `ml/classifier.py` |
+| **FR-14** | Compute local subword/n-gram dense vector embeddings (`SemanticEmbedder`) in SQLite, perform Hybrid BM25 + Cosine RAG retrieval, and generate grounded extractive Q&A with document/chunk citations. | `ml/embeddings.py`, `storage/repository.py` |
+| **FR-15** | Perform unsupervised Spherical K-Means++ topic clustering with silhouette auto-tuning, statistical/semantic anomaly detection, contextual NER (persons, organizations, locations), and sentiment/modality scoring. | `ml/clustering.py`, `ml/nlp_enrichment.py` |
 
 ---
 

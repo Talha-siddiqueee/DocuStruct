@@ -22,15 +22,34 @@ import streamlit as st
 try:
     from core.runtime import detect_runtime_capabilities
     from extractors.document_extractor import DocumentExtractor
-    from processing.exporters import table_to_csv, to_json
+    from processing.exporters import table_to_csv, table_to_sql, to_json, to_sql
     from processing.schema_mapper import map_to_custom_schema
+    from processing.visualizations import (
+        box_whisker_svg,
+        chunk_histogram_svg,
+        cluster_bubble_svg,
+        corpus_scatter_svg,
+        donut_chart_svg,
+        grouped_bar_chart_svg,
+        heatmap_matrix_svg,
+        horizontal_bar_chart_svg,
+        line_area_chart_svg,
+        lollipop_chart_svg,
+        numeric_scatter_svg,
+        polarity_gauge_svg,
+        radar_chart_svg,
+        reading_order_strip_svg,
+        stacked_strip_svg,
+    )
     from storage.repository import CorpusRepository
     EXTRACTOR_ERROR = None
 except Exception as exc:  # noqa: BLE001
     DocumentExtractor = None
     detect_runtime_capabilities = None
     table_to_csv = None
+    table_to_sql = None
     to_json = None
+    to_sql = None
     map_to_custom_schema = None
     CorpusRepository = None
     EXTRACTOR_ERROR = exc
@@ -47,7 +66,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-NAV = ["Dashboard", "Document Workbench", "Corpus History", "System & API"]
+NAV = ["Dashboard", "Document Workbench", "Visualization Studio", "Corpus History", "System & API"]
 FORMATS = [
     "pdf", "docx", "xlsx", "xlsm", "csv", "tsv",
     "txt", "md", "json", "html", "htm",
@@ -1077,8 +1096,41 @@ if page == "Dashboard":
     render(f'<div class="index">{rows}</div>')
 
     if hist:
-        section("02", "Recent Corpus Filings")
+        section("02", "Corpus Visual Analytics")
+        from collections import Counter
+
+        dom_counts = Counter(h.get("domain", "general_document") for h in hist)
+        fmt_counts = Counter(
+            str(h.get("file_extension") or h.get("file_type") or "unknown").lstrip(".").upper()
+            for h in hist
+        )
+        v1, v2 = st.columns(2, gap="large")
+        with v1:
+            render('<div class="cap">Domain archetype distribution</div>')
+            render(donut_chart_svg(dict(dom_counts), center_label="FILINGS"))
+        with v2:
+            render('<div class="cap">Fidelity vs processing latency</div>')
+            render(corpus_scatter_svg(hist))
+
+        render('<div class="cap" style="margin-top:14px">Ingested documents by format</div>')
+        render(
+            horizontal_bar_chart_svg(
+                [(k, v, f"{v} docs") for k, v in fmt_counts.most_common()],
+                bar_color="#3B5B92",
+            )
+        )
+
+        section("03", "Recent Corpus Filings")
         ledger(list(reversed(hist))[:4], len(hist))
+    else:
+        section("02", "Supported Format Coverage")
+        fmt_groups = {
+            "PDF & Scans": 1,
+            "Images (JPG/PNG/TIFF/WEBP)": 7,
+            "Word & Spreadsheets": 5,
+            "Text / Markup / Data": 5,
+        }
+        render(donut_chart_svg(fmt_groups, center_label="FORMATS"))
 
 
 # =====================================================
@@ -1245,8 +1297,9 @@ elif page == "Document Workbench":
                 sub=f"{ir['telemetry']['timings_ms']['total']} ms total",
             )
 
-        t_diag, t_struct, t_ent, t_kg, t_prov, t_exp = st.tabs([
+        t_diag, t_ml, t_struct, t_ent, t_kg, t_prov, t_exp = st.tabs([
             "Diagnostics & NLP",
+            "AI & ML Insights",
             "Structure & Tables",
             "Entities & Summary",
             "Knowledge Graph & RAG",
@@ -1270,6 +1323,14 @@ elif page == "Document Workbench":
                     for k, v in quality["breakdown"].items()
                 )
                 render(f'<div class="card-box">{q_bars}</div>')
+                render(
+                    radar_chart_svg([
+                        ("Text", quality["breakdown"].get("text_integrity", 0.0)),
+                        ("OCR", quality["breakdown"].get("ocr_confidence", 0.0)),
+                        ("Structure", quality["breakdown"].get("structural_richness", 0.0)),
+                        ("Density", quality["breakdown"].get("information_density", 0.0)),
+                    ])
+                )
 
             with col_b:
                 render('<div class="cap">Information-theoretic &amp; readability profile</div>')
@@ -1284,6 +1345,17 @@ elif page == "Document Workbench":
                     ("Automated Readability (ARI)", read["automated_readability_index"]),
                 ])
 
+                cprof = lex.get("character_profile", {})
+                render('<div class="cap" style="margin-top:16px">Character composition strip</div>')
+                render(
+                    stacked_strip_svg([
+                        ("Alpha", cprof.get("alpha_ratio", 0.0), "#16140F"),
+                        ("Digits", cprof.get("digit_ratio", 0.0), "#E8472B"),
+                        ("Punctuation", cprof.get("punctuation_ratio", 0.0), "#D99B00"),
+                        ("Whitespace", cprof.get("whitespace_ratio", 0.0), "#6E6859"),
+                    ])
+                )
+
                 render('<div class="cap" style="margin-top:16px">Linguistic cleaning telemetry</div>')
                 kv_table([
                     ("Ligatures expanded", cleaning_rep.get("ligatures_expanded", 0)),
@@ -1293,7 +1365,85 @@ elif page == "Document Workbench":
                     ("Compression ratio", cleaning_rep.get("compression_ratio", 1.0)),
                 ])
 
+        with t_ml:
+            ml_ins = analytics.get("ml_insights", {})
+            hyb = ml_ins.get("hybrid_classification", {})
+            ner = ml_ins.get("named_entities", {})
+            tone = ml_ins.get("tone_modality", {})
+
+            col_m1, col_m2 = st.columns(2, gap="large")
+            with col_m1:
+                render('<div class="cap">Hybrid ML ensemble classification (Naive Bayes + TF-IDF)</div>')
+                if hyb:
+                    hyb_bars = "".join(
+                        progress_bar(dom.replace("_", " "), prob * 100.0, f"{prob * 100:.1f}%")
+                        for dom, prob in list(hyb.get("probabilities", {}).items())[:6]
+                    )
+                    render(f'<div class="card-box">{hyb_bars}</div>')
+
+                top_feats = hyb.get("top_features", [])
+                render('<div class="cap" style="margin-top:16px">Explainable top predictive TF-IDF features</div>')
+                if top_feats:
+                    max_imp = max((f["importance"] for f in top_feats), default=1.0) or 1.0
+                    feat_bars = "".join(
+                        progress_bar(f["feature"], (f["importance"] / max_imp) * 100.0, f"+{f['importance']:.2f}", "ok")
+                        for f in top_feats
+                    )
+                    render(f'<div class="card-box">{feat_bars}</div>')
+                else:
+                    render('<div class="card-box">No discriminative n-gram weights recorded.</div>')
+
+            with col_m2:
+                render('<div class="cap">Named Entity Recognition (NER)</div>')
+                ner_counts = {
+                    "persons": len(ner.get("persons", [])),
+                    "organizations": len(ner.get("organizations", [])),
+                    "locations": len(ner.get("locations", [])),
+                }
+                if sum(ner_counts.values()) > 0:
+                    render(donut_chart_svg(ner_counts, center_label="ENTITIES"))
+                kv_table([
+                    ("Persons", ", ".join(ner.get("persons", [])) or "—"),
+                    ("Organizations", ", ".join(ner.get("organizations", [])) or "—"),
+                    ("Locations", ", ".join(ner.get("locations", [])) or "—"),
+                ])
+
+                render('<div class="cap" style="margin-top:16px">Sentiment, tone &amp; linguistic modality</div>')
+                render(polarity_gauge_svg(tone.get("polarity", 0.0), tone.get("subjectivity", 0.0)))
+                sigs = tone.get("signal_counts", {})
+                render(
+                    horizontal_bar_chart_svg(
+                        [
+                            ("Positive cues", sigs.get("positive", 0), str(sigs.get("positive", 0))),
+                            ("Negative cues", sigs.get("negative", 0), str(sigs.get("negative", 0))),
+                            ("Legal obligation", sigs.get("obligation", 0), str(sigs.get("obligation", 0))),
+                            ("Scientific hedging", sigs.get("hedging", 0), str(sigs.get("hedging", 0))),
+                        ],
+                        bar_color="#2F6B4F",
+                        empty_msg="Neutral document with minimal lexical tone cues.",
+                    )
+                )
+                kv_table([
+                    ("Sentiment", f"{tone.get('sentiment_label', 'neutral')} (polarity {tone.get('polarity', 0.0):+.3f})"),
+                    ("Subjectivity", tone.get("subjectivity", 0.0)),
+                    ("Dominant modality", str(tone.get("dominant_modality", "factual")).replace("_", " ")),
+                    ("Legal obligation density", tone.get("deontic_obligation_density", 0.0)),
+                    ("Scientific hedging density", tone.get("epistemic_hedging_density", 0.0)),
+                ])
+
         with t_struct:
+            from collections import Counter
+
+            blk_counts = Counter(b.get("block_type", "paragraph") for b in ir.get("blocks", []))
+            if blk_counts:
+                render('<div class="cap">Semantic block composition</div>')
+                render(
+                    horizontal_bar_chart_svg(
+                        [(k.replace("_", " ").title(), v, f"{v} blocks") for k, v in blk_counts.most_common()],
+                        bar_color="#16140F",
+                    )
+                )
+
             col_s1, col_s2 = st.columns([0.9, 1.1], gap="large")
             with col_s1:
                 render('<div class="cap">Reconstructed section hierarchy</div>')
@@ -1341,16 +1491,68 @@ elif page == "Document Workbench":
                             )
                             prof_rows.append({"Column": col_nm, "Type": ctype, "Profile": summary_str})
                         st.table(prof_rows)
-                        if table_to_csv:
-                            st.download_button(
-                                label=f"Download {tbl['table_id']} CSV",
-                                data=table_to_csv(tbl),
-                                file_name=f"{tbl['table_id']}.csv",
-                                mime="text/csv",
-                                key=f"csv_{active_key}_{idx}",
+                        num_cols = [
+                            (col_nm, tbl["column_profiles"][col_nm])
+                            for col_nm in tbl["headers"]
+                            if "mean" in tbl["column_profiles"].get(col_nm, {})
+                        ]
+                        if num_cols:
+                            render('<div class="cap" style="margin-top:8px">Numeric column quartiles (Min · Q25 · Median · Q75 · Max)</div>')
+                            for col_nm, prof in num_cols[:6]:
+                                render(box_whisker_svg(col_nm, prof))
+
+                        cat_cols = [
+                            (col_nm, tbl["column_profiles"][col_nm].get("top_values", []))
+                            for col_nm in tbl["headers"]
+                            if tbl["column_profiles"].get(col_nm, {}).get("top_values")
+                        ]
+                        if cat_cols:
+                            top_col_nm, top_vals = cat_cols[0]
+                            render(f'<div class="cap" style="margin-top:8px">Top values · {esc(top_col_nm)}</div>')
+                            render(
+                                horizontal_bar_chart_svg(
+                                    [(tv["value"], tv["count"], str(tv["count"])) for tv in top_vals],
+                                    bar_color="#3B5B92",
+                                )
                             )
 
+                        if table_to_csv or table_to_sql:
+                            dl_c1, dl_c2 = st.columns(2)
+                            with dl_c1:
+                                if table_to_csv:
+                                    st.download_button(
+                                        label=f"Download {tbl['table_id']} CSV",
+                                        data=table_to_csv(tbl),
+                                        file_name=f"{tbl['table_id']}.csv",
+                                        mime="text/csv",
+                                        key=f"csv_{active_key}_{idx}",
+                                    )
+                            with dl_c2:
+                                if table_to_sql:
+                                    st.download_button(
+                                        label=f"Download {tbl['table_id']} SQL",
+                                        data=table_to_sql(tbl),
+                                        file_name=f"{tbl['table_id']}.sql",
+                                        mime="application/sql",
+                                        key=f"sql_{active_key}_{idx}",
+                                    )
+
         with t_ent:
+            ent_dist = [
+                ("Key-Value pairs", len(entities.get("key_value_pairs", [])), str(len(entities.get("key_value_pairs", [])))),
+                ("Monetary amounts", len(entities.get("monetary_amounts", [])), str(len(entities.get("monetary_amounts", [])))),
+                ("Dates (ISO-8601)", len(entities.get("dates", [])), str(len(entities.get("dates", [])))),
+                ("Emails", len(entities.get("emails", [])), str(len(entities.get("emails", [])))),
+                ("Phone numbers", len(entities.get("phone_numbers", [])), str(len(entities.get("phone_numbers", [])))),
+                ("Percentages", len(entities.get("percentages", [])), str(len(entities.get("percentages", [])))),
+                ("Reference IDs", len(entities.get("identifiers", {}).get("reference_ids", [])), str(len(entities.get("identifiers", {}).get("reference_ids", [])))),
+                ("IBANs", len(entities.get("identifiers", {}).get("ibans", [])), str(len(entities.get("identifiers", {}).get("ibans", [])))),
+                ("DOIs & arXiv", len(entities.get("identifiers", {}).get("dois", [])) + len(entities.get("identifiers", {}).get("arxiv_ids", [])), str(len(entities.get("identifiers", {}).get("dois", [])) + len(entities.get("identifiers", {}).get("arxiv_ids", [])))),
+                ("URLs", len(entities.get("urls", [])), str(len(entities.get("urls", [])))),
+            ]
+            render('<div class="cap">Extracted entity yield by category</div>')
+            render(horizontal_bar_chart_svg(ent_dist, bar_color="#E8472B", empty_msg="No structured entities detected in this document."))
+
             c_e1, c_e2 = st.columns(2, gap="large")
             with c_e1:
                 render('<div class="cap">Normalized structured entities</div>')
@@ -1422,6 +1624,9 @@ elif page == "Document Workbench":
             render('<div class="cap" style="margin-top:16px">Entity &amp; concept co-occurrence topology</div>')
             render(knowledge_graph_svg(kg))
 
+            render('<div class="cap" style="margin-top:20px">RAG semantic chunk token distribution</div>')
+            render(chunk_histogram_svg(chunks, target_tokens=opt_chunk_tokens))
+
             render('<div class="cap" style="margin-top:20px">Structure-aware RAG semantic chunks</div>')
             for chk in chunks[:15]:
                 sec_lbl = " › ".join(chk["section_path"]) if chk["section_path"] else "Root"
@@ -1429,7 +1634,17 @@ elif page == "Document Workbench":
                     st.text(chk["text"])
 
         with t_prov:
-            render('<div class="cap">Cryptographic &amp; pipeline provenance</div>')
+            t_ms = ir["telemetry"]["timings_ms"]
+            render('<div class="cap">Pipeline stage latency breakdown</div>')
+            render(
+                stacked_strip_svg([
+                    (f"Extraction ({t_ms['extraction']} ms)", t_ms["extraction"], "#16140F"),
+                    (f"Cleaning ({t_ms['cleaning']} ms)", t_ms["cleaning"], "#D99B00"),
+                    (f"NLP & ML ({t_ms['scientific_nlp']} ms)", t_ms["scientific_nlp"], "#E8472B"),
+                ])
+            )
+
+            render('<div class="cap" style="margin-top:14px">Cryptographic &amp; pipeline provenance</div>')
             kv_table([
                 ("SHA-256 Digest", prov["sha256"]),
                 ("Byte Size", f"{prov['byte_size']} bytes ({human_size(prov['byte_size'])})"),
@@ -1452,31 +1667,403 @@ elif page == "Document Workbench":
             kg_json_str = to_json(kg) if to_json else json.dumps(kg, indent=2, default=str)
             legacy_json_str = to_json(res["cleaned_data"]) if to_json else json.dumps(res["cleaned_data"], indent=2, default=str)
 
-            d1, d2, d3, d4, d5 = st.columns(5)
+            sql_cfg1, sql_cfg2 = st.columns([1.2, 1.8])
+            with sql_cfg1:
+                sql_dialect = st.selectbox("SQL Target Dialect", ["sqlite", "postgresql", "mysql"], key=f"sql_dial_{active_key}")
+            with sql_cfg2:
+                sql_meta = st.checkbox("Include DocuStruct metadata tables (documents, blocks, entities, chunks)", value=True, key=f"sql_meta_{active_key}")
+
+            sql_str = (
+                to_sql(ir, dialect=sql_dialect, include_metadata_tables=sql_meta)
+                if to_sql
+                else res.get("sql", "")
+            )
+
+            d1, d2, d3, d4, d5, d6 = st.columns(6)
             with d1:
                 st.download_button("Canonical IR JSON", data=ir_json_str, file_name=f"{stem}_ir.json", mime="application/json")
             with d2:
-                st.download_button("Markdown (.md)", data=res["markdown"], file_name=f"{stem}.md", mime="text/markdown")
+                st.download_button("SQL File (.sql)", data=sql_str, file_name=f"{stem}.sql", mime="application/sql")
             with d3:
-                st.download_button("RAG Chunks (.jsonl)", data=res["chunks_jsonl"], file_name=f"{stem}_chunks.jsonl", mime="application/x-ndjson")
+                st.download_button("Markdown (.md)", data=res["markdown"], file_name=f"{stem}.md", mime="text/markdown")
             with d4:
-                st.download_button("Knowledge Graph", data=kg_json_str, file_name=f"{stem}_graph.json", mime="application/json")
+                st.download_button("RAG Chunks (.jsonl)", data=res["chunks_jsonl"], file_name=f"{stem}_chunks.jsonl", mime="application/x-ndjson")
             with d5:
+                st.download_button("Knowledge Graph", data=kg_json_str, file_name=f"{stem}_graph.json", mime="application/json")
+            with d6:
                 st.download_button("Cleaned JSON", data=legacy_json_str, file_name=f"{stem}_structured.json", mime="application/json")
 
-            preview = ir_json_str[:PREVIEW_LIMIT]
-            if len(ir_json_str) > PREVIEW_LIMIT:
-                preview += "\n… preview trimmed — download Canonical IR JSON for complete output."
-            st.code(preview, language="json")
+            prev_tab_sql, prev_tab_ir = st.tabs(["SQL Preview (.sql)", "Canonical IR JSON Preview"])
+            with prev_tab_sql:
+                st.code(sql_str[:PREVIEW_LIMIT], language="sql")
+            with prev_tab_ir:
+                preview = ir_json_str[:PREVIEW_LIMIT]
+                if len(ir_json_str) > PREVIEW_LIMIT:
+                    preview += "\n… preview trimmed — download Canonical IR JSON for complete output."
+                st.code(preview, language="json")
 
 
 # =====================================================
-# 03 · CORPUS HISTORY, BM25 SEARCH & DIFF
+# 03 · VISUALIZATION STUDIO
+# =====================================================
+
+elif page == "Visualization Studio":
+    page_head(
+        "03", "Visualization Studio",
+        "Interactive charts &amp;",
+        '<span class="hl">visual intelligence.</span>',
+        "Explore corpus-wide trends, similarity heatmaps, fidelity radars, reading-order ribbons, ML probability comparisons, knowledge graphs, and tabular distributions.",
+    )
+
+    repo = _get_repo()
+    db_docs = repo.list_documents(limit=200) if repo is not None else []
+    results_map = st.session_state.results_map
+
+    # Hydrate full extraction payloads from session or SQLite repository
+    viz_docs: dict[str, dict] = {}
+    for k, res_obj in results_map.items():
+        viz_docs[k] = res_obj
+    if repo is not None:
+        for d in db_docs:
+            label = f"#{d['id']} · {d['file_name']}"
+            if label not in viz_docs and d["file_name"] not in viz_docs:
+                full = repo.get_document(int(d["id"]))
+                if full:
+                    viz_docs[label] = full
+
+    sample_candidates = [p for p in ["sample.pdf", "sample.docx", "sample.xlsx", "sample.png", "sample.txt"] if Path(p).is_file()]
+    if sample_candidates and EXTRACTOR_ERROR is None:
+        bar_c1, bar_c2 = st.columns([1.4, 2.6])
+        with bar_c1:
+            if st.button("Load All Sample Corpus Visuals", key="viz_load_samples"):
+                ph = st.empty()
+                ph.markdown(flat(LOADER), unsafe_allow_html=True)
+                for spath in sample_candidates:
+                    out = _extract_with_cache(Path(spath), use_cache=True)
+                    _file_in_session(spath, out)
+                ph.empty()
+                st.rerun()
+        with bar_c2:
+            st.caption(f"Currently visualizing {len(viz_docs)} loaded document(s) across session & SQLite corpus.")
+
+    if not viz_docs:
+        notice(
+            "info",
+            "No documents loaded",
+            "Click 'Load All Sample Corpus Visuals' above or ingest documents in the Document Workbench to unlock all charts.",
+        )
+    else:
+        doc_keys = list(viz_docs.keys())
+        sel_viz_key = st.selectbox("Primary document for single-document & tabular charts", doc_keys, index=0)
+        sel_res = viz_docs[sel_viz_key]
+        sel_ir = sel_res["ir"]
+        sel_analytics = sel_ir["analytics"]
+        sel_lex = sel_analytics["lexical"]
+        sel_read = sel_lex["readability"]
+        sel_clf = sel_analytics["classification"]
+        sel_ml = sel_analytics.get("ml_insights", {})
+        sel_quality = sel_ir["quality"]
+        sel_ents = sel_ir["entities"]
+        sel_kg = sel_ir["knowledge_graph"]
+        sel_chunks = sel_ir["chunks"]
+        sel_tables = sel_ir["tables"]
+
+        # Summary KPI row
+        vk1, vk2, vk3, vk4 = st.columns(4)
+        with vk1:
+            metric_card("Corpus docs", count=len(viz_docs))
+        with vk2:
+            metric_card("Selected fidelity", f"{sel_quality['overall_fidelity']:.3f}", sub=f"Grade {sel_quality['grade']}")
+        with vk3:
+            metric_card("Graph density", f"{sel_kg['metrics'].get('density', 0.0):.3f}", sub=f"{sel_kg['metrics'].get('edge_count', 0)} edges")
+        with vk4:
+            metric_card("Tables / Chunks", f"{len(sel_tables)} / {len(sel_chunks)}", sub=f"{sel_ents['total_entities']} entities")
+
+        vt_corpus, vt_doc, vt_ml, vt_tbl = st.tabs([
+            "Corpus & Performance",
+            "Document & NLP Anatomy",
+            "AI, ML & Knowledge Graphs",
+            "Tabular & RAG Explorer",
+        ])
+
+        with vt_corpus:
+            from collections import Counter
+            from ml.embeddings import SemanticEmbedder, cosine_similarity
+
+            corpus_summaries = [
+                {
+                    "file_name": r["ir"]["provenance"]["file_name"],
+                    "domain": r["summary"]["domain"],
+                    "fidelity_score": r["summary"]["fidelity_score"],
+                    "fidelity_grade": r["summary"]["fidelity_grade"],
+                    "processing_time_ms": r["summary"]["processing_time_ms"],
+                    "entities": r["summary"]["total_entities"],
+                    "chunks": r["summary"]["total_chunks"],
+                    "tables": r["summary"]["total_tables"],
+                    "text": r["ir"].get("cleaned_text", "")[:4000],
+                }
+                for r in viz_docs.values()
+            ]
+
+            c_r1a, c_r1b = st.columns(2, gap="large")
+            with c_r1a:
+                render('<div class="cap">1 · Domain Archetype Donut</div>')
+                render(donut_chart_svg(dict(Counter(d["domain"] for d in corpus_summaries)), center_label="CORPUS"))
+            with c_r1b:
+                render('<div class="cap">2 · Fidelity vs. Latency Scatter</div>')
+                render(corpus_scatter_svg(corpus_summaries))
+
+            c_r2a, c_r2b = st.columns(2, gap="large")
+            with c_r2a:
+                render('<div class="cap">3 · Multi-Metric Grouped Bar (Entities · Chunks · Tables)</div>')
+                shown_docs = corpus_summaries[:8]
+                render(
+                    grouped_bar_chart_svg(
+                        [d["file_name"] for d in shown_docs],
+                        [
+                            ("Entities", [d["entities"] for d in shown_docs], "#E8472B"),
+                            ("RAG Chunks", [d["chunks"] for d in shown_docs], "#3B5B92"),
+                            ("Tables", [d["tables"] for d in shown_docs], "#2F6B4F"),
+                        ],
+                    )
+                )
+            with c_r2b:
+                render('<div class="cap">4 · Fidelity Score Trend (Area Chart)</div>')
+                render(
+                    line_area_chart_svg(
+                        [(d["file_name"], d["fidelity_score"]) for d in corpus_summaries],
+                        y_label="Fidelity",
+                        line_color="#2F6B4F",
+                        y_min=0.0,
+                        y_max=1.0,
+                    )
+                )
+
+            c_r3a, c_r3b = st.columns(2, gap="large")
+            with c_r3a:
+                render('<div class="cap">5 · Processing Latency Trend (ms)</div>')
+                render(
+                    line_area_chart_svg(
+                        [(d["file_name"], d["processing_time_ms"]) for d in corpus_summaries],
+                        y_label="Latency (ms)",
+                        line_color="#E8472B",
+                        y_min=0.0,
+                    )
+                )
+            with c_r3b:
+                render('<div class="cap">6 · Pairwise Semantic Similarity Heatmap</div>')
+                if len(corpus_summaries) >= 2:
+                    hm_docs = corpus_summaries[:8]
+                    emb = SemanticEmbedder(dim=192)
+                    vecs = [emb.embed(d["text"]) for d in hm_docs]
+                    matrix = [
+                        [max(0.0, cosine_similarity(vecs[i], vecs[j])) for j in range(len(hm_docs))]
+                        for i in range(len(hm_docs))
+                    ]
+                    render(heatmap_matrix_svg([d["file_name"] for d in hm_docs], matrix))
+                else:
+                    render('<div class="card-box">Load at least 2 documents to compute the pairwise semantic similarity matrix.</div>')
+
+        with vt_doc:
+            from collections import Counter
+
+            render('<div class="cap">7 · Document Reading-Order Structural Flow Ribbon</div>')
+            render(reading_order_strip_svg(sel_ir.get("blocks", [])))
+
+            d_r1a, d_r1b = st.columns(2, gap="large")
+            with d_r1a:
+                render('<div class="cap">8 · 4-Axis Extraction Fidelity Radar</div>')
+                bd = sel_quality["breakdown"]
+                render(
+                    radar_chart_svg([
+                        ("Text", bd.get("text_integrity", 0.0)),
+                        ("OCR", bd.get("ocr_confidence", 0.0)),
+                        ("Structure", bd.get("structural_richness", 0.0)),
+                        ("Density", bd.get("information_density", 0.0)),
+                    ])
+                )
+            with d_r1b:
+                render('<div class="cap">9 · TextRank Keyphrase Salience Lollipop Chart</div>')
+                kps = sel_analytics.get("keyphrases", [])[:10]
+                render(
+                    lollipop_chart_svg(
+                        [(kp["phrase"], kp["score"], f"{kp['score']:.4f}") for kp in kps],
+                        color="#E8472B",
+                    )
+                )
+
+            d_r2a, d_r2b = st.columns(2, gap="large")
+            with d_r2a:
+                render('<div class="cap">10 · Readability &amp; Complexity Indices</div>')
+                render(
+                    horizontal_bar_chart_svg(
+                        [
+                            ("Flesch-Kincaid Grade", sel_read.get("flesch_kincaid_grade", 0.0), f"{sel_read.get('flesch_kincaid_grade', 0.0):.2f}"),
+                            ("Automated Readability", sel_read.get("automated_readability_index", 0.0), f"{sel_read.get('automated_readability_index', 0.0):.2f}"),
+                            ("Coleman-Liau Index", sel_read.get("coleman_liau_index", 0.0), f"{sel_read.get('coleman_liau_index', 0.0):.2f}"),
+                            ("Shannon Entropy (bits)", sel_lex.get("shannon_entropy_bits", 0.0), f"{sel_lex.get('shannon_entropy_bits', 0.0):.2f}"),
+                            ("Guiraud Root TTR", sel_lex.get("guiraud_root_ttr", 0.0), f"{sel_lex.get('guiraud_root_ttr', 0.0):.2f}"),
+                        ],
+                        bar_color="#3B5B92",
+                    )
+                )
+            with d_r2b:
+                render('<div class="cap">11 · Block Type Distribution &amp; Timing Breakdown</div>')
+                blk_cnt = Counter(b.get("block_type", "paragraph") for b in sel_ir.get("blocks", []))
+                render(
+                    horizontal_bar_chart_svg(
+                        [(k.replace("_", " ").title(), v, f"{v}") for k, v in blk_cnt.most_common()],
+                        bar_color="#16140F",
+                    )
+                )
+                t_ms = sel_ir["telemetry"]["timings_ms"]
+                render(
+                    stacked_strip_svg([
+                        (f"Extract ({t_ms['extraction']} ms)", t_ms["extraction"], "#16140F"),
+                        (f"Clean ({t_ms['cleaning']} ms)", t_ms["cleaning"], "#D99B00"),
+                        (f"NLP/ML ({t_ms['scientific_nlp']} ms)", t_ms["scientific_nlp"], "#E8472B"),
+                    ])
+                )
+
+        with vt_ml:
+            hyb = sel_ml.get("hybrid_classification", {})
+            ner = sel_ml.get("named_entities", {})
+            tone = sel_ml.get("tone_modality", {})
+
+            m_r1a, m_r1b = st.columns(2, gap="large")
+            with m_r1a:
+                render('<div class="cap">12 · Zero-Shot vs. Hybrid ML Domain Probabilities</div>')
+                top_doms = list(sel_clf.get("probabilities", {}).keys())[:5]
+                render(
+                    grouped_bar_chart_svg(
+                        [d.replace("_", " ") for d in top_doms],
+                        [
+                            ("Zero-Shot Lexicon", [round(sel_clf["probabilities"].get(d, 0.0) * 100, 1) for d in top_doms], "#16140F"),
+                            ("Hybrid NB+TF-IDF", [round(hyb.get("probabilities", {}).get(d, 0.0) * 100, 1) for d in top_doms], "#E8472B"),
+                        ],
+                    )
+                )
+            with m_r1b:
+                render('<div class="cap">13 · Explainable ML Top Predictive Features</div>')
+                tfeats = hyb.get("top_features", [])
+                render(
+                    lollipop_chart_svg(
+                        [(f["feature"], f["importance"], f"+{f['importance']:.2f}") for f in tfeats],
+                        color="#2F6B4F",
+                    )
+                )
+
+            m_r2a, m_r2b = st.columns(2, gap="large")
+            with m_r2a:
+                render('<div class="cap">14 · Sentiment Polarity &amp; Tone Signals</div>')
+                render(polarity_gauge_svg(tone.get("polarity", 0.0), tone.get("subjectivity", 0.0)))
+                sigs = tone.get("signal_counts", {})
+                render(
+                    horizontal_bar_chart_svg(
+                        [
+                            ("Positive cues", sigs.get("positive", 0), str(sigs.get("positive", 0))),
+                            ("Negative cues", sigs.get("negative", 0), str(sigs.get("negative", 0))),
+                            ("Legal obligation", sigs.get("obligation", 0), str(sigs.get("obligation", 0))),
+                            ("Scientific hedging", sigs.get("hedging", 0), str(sigs.get("hedging", 0))),
+                        ],
+                        bar_color="#D99B00",
+                    )
+                )
+            with m_r2b:
+                render('<div class="cap">15 · NER Entity Breakdown &amp; Graph Degree Centrality</div>')
+                ner_cnts = {
+                    "persons": len(ner.get("persons", [])),
+                    "organizations": len(ner.get("organizations", [])),
+                    "locations": len(ner.get("locations", [])),
+                }
+                if sum(ner_cnts.values()) > 0:
+                    render(donut_chart_svg(ner_cnts, center_label="NER"))
+                kg_nodes = sel_kg.get("nodes", [])[:8]
+                render(
+                    horizontal_bar_chart_svg(
+                        [(nd["id"], nd.get("weighted_degree", 0) or nd.get("mentions", 0), f"deg {nd.get('weighted_degree', 0)}") for nd in kg_nodes],
+                        bar_color="#7B3E8C",
+                        empty_msg="No Knowledge Graph central nodes recorded.",
+                    )
+                )
+
+            render('<div class="cap" style="margin-top:12px">16 · Knowledge Graph Co-occurrence Topology</div>')
+            render(knowledge_graph_svg(sel_kg))
+
+            if repo is not None and len(db_docs) >= 2:
+                render('<div class="cap" style="margin-top:14px">17 · Unsupervised Spherical K-Means++ Topic Cluster Map</div>')
+                render(cluster_bubble_svg(repo.cluster_corpus()))
+
+        with vt_tbl:
+            render('<div class="cap">18 · RAG Chunk Token Budget Histogram</div>')
+            render(chunk_histogram_svg(sel_chunks, target_tokens=220))
+
+            if sel_tables:
+                tbl_titles = [
+                    f"{t.get('title') or t.get('sheet_name') or t['table_id']} ({t['row_count']}×{t['column_count']})"
+                    for t in sel_tables
+                ]
+                tbl_idx = st.selectbox("Select extracted table", range(len(sel_tables)), format_func=lambda i: tbl_titles[i])
+                cur_tbl = sel_tables[tbl_idx]
+
+                num_cols = [
+                    col_nm
+                    for col_nm in cur_tbl["headers"]
+                    if "mean" in cur_tbl["column_profiles"].get(col_nm, {})
+                ]
+                cat_cols = [
+                    col_nm
+                    for col_nm in cur_tbl["headers"]
+                    if cur_tbl["column_profiles"].get(col_nm, {}).get("top_values")
+                ]
+
+                t_c1, t_c2 = st.columns(2, gap="large")
+                with t_c1:
+                    render('<div class="cap">19 · Numeric Column Quartile Box-and-Whisker Plots</div>')
+                    if num_cols:
+                        for cnm in num_cols[:5]:
+                            render(box_whisker_svg(cnm, cur_tbl["column_profiles"][cnm]))
+                    else:
+                        render('<div class="card-box">No numeric columns detected in this table.</div>')
+                with t_c2:
+                    render('<div class="cap">20 · Categorical Value Distribution</div>')
+                    if cat_cols:
+                        sel_cat = st.selectbox("Categorical column", cat_cols, key="viz_cat_col")
+                        tvals = cur_tbl["column_profiles"][sel_cat]["top_values"]
+                        render(donut_chart_svg({tv["value"]: tv["count"] for tv in tvals}, center_label="ROWS"))
+                    else:
+                        render('<div class="card-box">No categorical columns detected in this table.</div>')
+
+                if len(num_cols) >= 2:
+                    render('<div class="cap" style="margin-top:14px">21 · Numeric Column Correlation Scatter Plot</div>')
+                    sc1, sc2 = st.columns(2)
+                    with sc1:
+                        x_col = st.selectbox("X-Axis column", num_cols, index=0, key="viz_x_col")
+                    with sc2:
+                        y_col = st.selectbox("Y-Axis column", num_cols, index=1, key="viz_y_col")
+                    x_idx = cur_tbl["headers"].index(x_col)
+                    y_idx = cur_tbl["headers"].index(y_col)
+                    x_pts, y_pts = [], []
+                    for row in cur_tbl["rows"]:
+                        try:
+                            xv = float(str(row[x_idx]).replace(",", "").replace("$", ""))
+                            yv = float(str(row[y_idx]).replace(",", "").replace("$", ""))
+                            x_pts.append(xv)
+                            y_pts.append(yv)
+                        except (TypeError, ValueError, IndexError):
+                            continue
+                    render(numeric_scatter_svg(x_pts, y_pts, x_label=x_col, y_label=y_col))
+            else:
+                notice("info", "No tables in selected document", "Select a spreadsheet, CSV, DOCX, HTML, or PDF with tables to view quartile box plots and scatter charts.")
+
+
+# =====================================================
+# 04 · CORPUS HISTORY, BM25 SEARCH & DIFF
 # =====================================================
 
 elif page == "Corpus History":
     page_head(
-        "03", "Corpus History",
+        "04", "Corpus History",
         "Search, compare &amp;",
         '<span class="hl">audit your corpus.</span>',
         "Persistent SQLite corpus filings with Okapi BM25 passage retrieval, cross-document entity linking, and structural diff.",
@@ -1498,13 +2085,33 @@ elif page == "Corpus History":
             mean_ms = round(sum(h[t_key] for h in hist) / len(hist), 1)
             metric_card("Mean latency", f"{mean_ms} ms")
 
-        tab_filings, tab_search, tab_diff = st.tabs([
+        tab_filings, tab_search, tab_ml_corp, tab_diff = st.tabs([
             "Corpus Filings",
-            "BM25 Search & Entity Links",
+            "Hybrid RAG Search & Q&A",
+            "ML Clustering & Anomalies",
             "Document Diff",
         ])
 
         with tab_filings:
+            from collections import Counter
+
+            cv1, cv2 = st.columns(2, gap="large")
+            with cv1:
+                render('<div class="cap">Corpus domain breakdown</div>')
+                render(donut_chart_svg(dict(Counter(h.get("domain", "general_document") for h in hist)), center_label="DOCS"))
+            with cv2:
+                render('<div class="cap">Fidelity vs latency across corpus</div>')
+                render(corpus_scatter_svg(hist))
+
+            grade_counts = Counter(h.get("fidelity_grade", "B") for h in hist)
+            render('<div class="cap" style="margin-top:12px">Fidelity grade distribution</div>')
+            render(
+                horizontal_bar_chart_svg(
+                    [(f"Grade {g}", grade_counts[g], f"{grade_counts[g]} docs") for g in ("A", "B", "C", "D") if grade_counts.get(g, 0) > 0],
+                    bar_color="#2F6B4F",
+                )
+            )
+
             normalized_hist = [
                 {
                     "file_name": h["file_name"],
@@ -1531,16 +2138,37 @@ elif page == "Corpus History":
             if repo is None:
                 notice("err", "Unavailable", "SQLite CorpusRepository could not be loaded.")
             else:
-                q = st.text_input("Okapi BM25 query across all persisted RAG chunks", placeholder="e.g. John Smith invoice engineering")
+                render('<div class="cap">Grounded Extractive RAG Q&amp;A</div>')
+                qa_q = st.text_input("Ask a question across all persisted documents", placeholder="e.g. What is the invoice total or how are word vectors learned?")
+                if qa_q.strip():
+                    qa_res = repo.answer_question(qa_q.strip(), top_k=5)
+                    notice("ok", f"Answer ({qa_res['intent']} · conf {qa_res['confidence']:.2f})", qa_res["answer"])
+                    if qa_res.get("citations"):
+                        for cit in qa_res["citations"]:
+                            sec_lbl = " › ".join(cit["section_path"]) if cit["section_path"] else "Root"
+                            st.caption(f"Citation [{cit['score']:.3f}]: {cit['file_name']} · {sec_lbl} ({cit['chunk_id']})")
+
+                render('<div class="cap" style="margin-top:18px">Hybrid Semantic + BM25 Passage Retrieval</div>')
+                s_col1, s_col2 = st.columns([3, 1])
+                with s_col1:
+                    q = st.text_input("Search query across all persisted RAG chunks", placeholder="e.g. John Smith invoice engineering")
+                with s_col2:
+                    search_mode = st.selectbox("Retriever", ["hybrid", "semantic", "bm25"], index=0)
+
                 if q.strip():
-                    hits = repo.search_bm25(q.strip(), top_k=10)
+                    if search_mode == "semantic":
+                        hits = repo.search_semantic(q.strip(), top_k=10)
+                    elif search_mode == "bm25":
+                        hits = repo.search_bm25(q.strip(), top_k=10)
+                    else:
+                        hits = repo.search_hybrid(q.strip(), top_k=10)
                     if hits:
-                        render(f'<div class="cap">{len(hits)} ranked passage(s) matched</div>')
+                        render(f'<div class="cap">{len(hits)} ranked passage(s) matched ({esc(search_mode)})</div>')
                         for hit in hits:
                             sec_lbl = " › ".join(hit["section_path"]) if hit["section_path"] else "Root"
                             with st.expander(f"[{hit['score']:.3f}] {hit['file_name']} · {sec_lbl} ({hit['chunk_id']})"):
                                 st.write(hit["snippet"])
-                                st.caption(f"Domain: {hit['domain']} | Grade: {hit['fidelity_grade']} | Matched: {', '.join(hit['matched_terms'])}")
+                                st.caption(f"Domain: {hit['domain']} | Grade: {hit['fidelity_grade']} | Matched: {', '.join(hit.get('matched_terms', [])) or 'semantic vector'}")
                     else:
                         notice("info", "No matches", f"No chunks matched '{q}'.")
 
@@ -1553,6 +2181,39 @@ elif page == "Corpus History":
                     ])
                 else:
                     render('<div class="card-box">No shared entities across multiple filings yet. Process 2+ related documents to surface links.</div>')
+
+        with tab_ml_corp:
+            if repo is None or len(db_docs) < 2:
+                render('<div class="card-box">Persist at least 2 documents in the corpus to run Spherical K-Means clustering and anomaly detection.</div>')
+            else:
+                clu_res = repo.cluster_corpus()
+                anom_res = repo.detect_corpus_anomalies()
+                cm1, cm2, cm3 = st.columns(3)
+                with cm1:
+                    metric_card("Topic clusters (k)", count=clu_res["k"])
+                with cm2:
+                    metric_card("Silhouette score", f"{clu_res['silhouette_score']:.3f}")
+                with cm3:
+                    metric_card("Flagged anomalies", count=anom_res["anomaly_count"])
+
+                render('<div class="cap" style="margin-top:16px">Topic Cluster Topology Map</div>')
+                render(cluster_bubble_svg(clu_res))
+
+                render('<div class="cap" style="margin-top:16px">Unsupervised Spherical K-Means++ Clusters</div>')
+                for cl in clu_res.get("clusters", []):
+                    with st.expander(f"Cluster {cl['cluster_id']}: {cl['label']} ({cl['size']} docs)", expanded=True):
+                        st.caption(f"Top TF-IDF keywords: {', '.join(cl['keywords'])}")
+                        for doc_m in cl["documents"]:
+                            st.write(f"- **{doc_m['file_name']}** ({doc_m['domain']}) · centroid sim `{doc_m['centroid_similarity']:.3f}`")
+
+                render('<div class="cap" style="margin-top:16px">Statistical &amp; Semantic Anomaly Detection</div>')
+                if anom_res.get("anomalies"):
+                    kv_table([
+                        (f"{a['file_name']} (score {a['anomaly_score']})", ", ".join(a["reasons"]))
+                        for a in anom_res["anomalies"]
+                    ])
+                else:
+                    render('<div class="card-box">No statistical or semantic outlier filings detected across the corpus.</div>')
 
         with tab_diff:
             if repo is None or len(db_docs) < 2:
@@ -1587,12 +2248,12 @@ elif page == "Corpus History":
 
 
 # =====================================================
-# 04 · SYSTEM & API
+# 05 · SYSTEM & API
 # =====================================================
 
 elif page == "System & API":
     page_head(
-        "04", "System & API",
+        "05", "System & API",
         "Architecture &amp;",
         '<span class="hl">runtime telemetry.</span>',
         "Live backend probing across document parsers, OCR engines, OpenCV pipelines, NLP modules, SQLite store, and the ASGI REST API.",
@@ -1615,7 +2276,7 @@ elif page == "System & API":
         ("Persisted Documents", db_count),
     ])
 
-    section("02", "Active Pipeline Modules")
+    section("02", "Active Pipeline & AI/ML Modules")
     modules = [
         ("Layout-Aware PDF (XY-Cut + Tables)", bool(caps and caps.modules.get("pymupdf"))),
         ("Structure-Preserving DOCX / OOXML", True),
@@ -1624,12 +2285,24 @@ elif page == "System & API":
         ("OpenCV Computer Vision Pipeline", bool(caps and caps.cv_pipeline_ready)),
         ("Linguistic Cleaner (Ligature + Hyphen)", True),
         ("Normalized Entity & Schema Mapper", True),
-        ("Entropy, Readability & Classifier Engine", True),
-        ("TextRank Keyphrases & Summarizer", True),
-        ("Co-occurrence Knowledge Graph", True),
-        ("SQLite Cache + Okapi BM25 Search", repo is not None),
+        ("Entropy, Readability & Zero-Shot Engine", True),
+        ("Trainable NB + TF-IDF Hybrid Classifier", True),
+        ("Local Semantic Embedder & Hybrid RAG Q&A", True),
+        ("Spherical K-Means++ & Anomaly Detector", True),
+        ("Contextual NER & Tone/Modality Engine", True),
+        ("TextRank Keyphrases & Knowledge Graph", True),
+        ("SQLite Cache + Okapi BM25 + Vector Store", repo is not None),
         ("ASGI REST API + OpenAPI /docs", True),
     ]
+    active_cnt = sum(1 for _, live in modules if live)
+    fallback_cnt = len(modules) - active_cnt
+    render(
+        donut_chart_svg(
+            {"Active Modules": active_cnt, "Fallback / Optional": fallback_cnt},
+            center_label="MODULES",
+        )
+    )
+    render('<div style="height:12px"></div>')
     render(
         '<div class="kv">'
         + "".join(
@@ -1645,12 +2318,17 @@ elif page == "System & API":
         ("GET /health", "Service liveness & engine version"),
         ("GET /capabilities", "Live parser, OCR, and CV backend diagnostics"),
         ("GET /openapi.json & /docs", "OpenAPI 3.0.3 schema & Swagger UI"),
-        ("POST /extract", "Multipart upload (?format=ir|markdown|chunks|summary|legacy)"),
+        ("POST /extract", "Multipart upload (?format=ir|markdown|chunks|sql|summary|legacy)"),
         ("POST /extract/batch", "Multi-file or ZIP archive batch ingestion"),
         ("POST /extract/template", "Custom target JSON schema field mapping"),
+        ("POST /convert/sql", "Direct conversion to executable SQL (.sql)"),
         ("GET /corpus", "List persisted documents & entity cross-links"),
         ("GET /corpus/search?q=...", "Okapi BM25 passage search across corpus"),
+        ("GET /corpus/semantic-search?q=...", "Hybrid BM25 + semantic vector retrieval"),
+        ("GET /corpus/qa?q=...", "Grounded extractive RAG Q&A with citations"),
+        ("GET /corpus/clusters", "Spherical K-Means++ clustering & anomaly detection"),
         ("GET /corpus/diff?a=1&b=2", "Structural & entity diff between two filings"),
+        ("POST /ml/classify", "Explainable ML domain classification, NER & tone"),
     ])
     st.code("python cli.py serve --host 127.0.0.1 --port 8000", language="bash")
 

@@ -11,7 +11,7 @@ from typing import List
 from core.runtime import detect_runtime_capabilities
 from extractors.document_extractor import DocumentExtractor
 from extractors.file_handler import FileHandler
-from processing.exporters import to_json
+from processing.exporters import to_json, to_sql
 
 
 def _collect_files(target: Path, recursive: bool) -> List[Path]:
@@ -57,11 +57,26 @@ def cmd_extract(args: argparse.Namespace) -> int:
                 (out_dir / f"{stem}.md").write_text(res["markdown"], encoding="utf-8")
             if args.format in {"jsonl", "all"}:
                 (out_dir / f"{stem}_chunks.jsonl").write_text(res["chunks_jsonl"], encoding="utf-8")
+            if args.format in {"sql", "all"}:
+                sql_str = to_sql(
+                    res["ir"],
+                    dialect=args.sql_dialect,
+                    include_metadata_tables=not args.tables_only,
+                )
+                (out_dir / f"{stem}.sql").write_text(sql_str, encoding="utf-8")
         elif len(files) == 1:
             if args.format == "markdown":
                 print(res["markdown"])
             elif args.format == "jsonl":
                 print(res["chunks_jsonl"])
+            elif args.format == "sql":
+                print(
+                    to_sql(
+                        res["ir"],
+                        dialect=args.sql_dialect,
+                        include_metadata_tables=not args.tables_only,
+                    )
+                )
             else:
                 print(to_json(res["ir"]))
 
@@ -97,6 +112,93 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ask(args: argparse.Namespace) -> int:
+    from storage.repository import CorpusRepository
+
+    repo = CorpusRepository(args.db)
+    ans = repo.answer_question(args.question, top_k=args.top_k)
+    print(json.dumps(ans, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_cluster(args: argparse.Namespace) -> int:
+    from storage.repository import CorpusRepository
+
+    repo = CorpusRepository(args.db)
+    payload = {
+        "clustering": repo.cluster_corpus(n_clusters=args.k),
+        "anomalies": repo.detect_corpus_anomalies(),
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    from ml.classifier import DEFAULT_MODEL_PATH, TrainableDocumentClassifier, _SEED_CORPUS
+
+    samples = list(_SEED_CORPUS)
+    if args.datasets_dir:
+        root = Path(args.datasets_dir)
+        ledgar_p = root / "ledgar.json"
+        if ledgar_p.is_file():
+            rows = json.loads(ledgar_p.read_text(encoding="utf-8")).get("rows", [])
+            samples.extend(("legal_contract", r["row"].get("text", "")) for r in rows if r.get("row", {}).get("text"))
+        arxiv_p = root / "arxiv_classification.json"
+        if arxiv_p.is_file():
+            rows = json.loads(arxiv_p.read_text(encoding="utf-8")).get("rows", [])
+            samples.extend(("scientific_paper", r["row"].get("text", "")[:8000]) for r in rows if r.get("row", {}).get("text"))
+        for fname, lbl in (("pep8.html", "technical_specification"), ("fastapi_readme.md", "technical_specification"), ("penguins.csv", "tabular_dataset")):
+            fp = root / fname
+            if fp.is_file():
+                samples.append((lbl, fp.read_text(encoding="utf-8", errors="ignore")[:8000]))
+
+    clf = TrainableDocumentClassifier(alpha=0.5).fit(samples)
+    out_path = clf.save(args.out or DEFAULT_MODEL_PATH)
+    metrics = clf.evaluate(samples)
+    print(json.dumps({"model_path": str(out_path), "training_samples": len(samples), "evaluation": metrics}, indent=2))
+    return 0
+
+
+def cmd_to_sql(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    files = _collect_files(target, args.recursive)
+    if not files:
+        print(f"No supported documents found at: {target}", file=sys.stderr)
+        return 1
+
+    scripts: List[str] = []
+    for fpath in files:
+        res = DocumentExtractor.extract(fpath)
+        scripts.append(
+            to_sql(
+                res["ir"],
+                dialect=args.dialect,
+                table_prefix=args.prefix or (fpath.stem if len(files) > 1 else ""),
+                include_metadata_tables=not args.tables_only,
+                include_drop=args.drop,
+            )
+        )
+
+    combined = "\n".join(scripts)
+    if args.out:
+        out_path = Path(args.out)
+        if out_path.suffix.lower() == ".sql":
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(combined, encoding="utf-8")
+            print(json.dumps({"converted": len(files), "sql_file": str(out_path), "dialect": args.dialect}, indent=2))
+        else:
+            out_path.mkdir(parents=True, exist_ok=True)
+            written = []
+            for fpath, sql_txt in zip(files, scripts):
+                dest = out_path / f"{fpath.stem}.sql"
+                dest.write_text(sql_txt, encoding="utf-8")
+                written.append(str(dest))
+            print(json.dumps({"converted": len(written), "sql_files": written, "dialect": args.dialect}, indent=2))
+    else:
+        print(combined)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="docustruct",
@@ -128,13 +230,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument(
         "-f",
         "--format",
-        choices=["json", "markdown", "jsonl", "all"],
+        choices=["json", "markdown", "jsonl", "sql", "all"],
         default="json",
         help="Export format (default: json)",
     )
+    p_ext.add_argument("--sql-dialect", choices=["sqlite", "postgresql", "mysql"], default="sqlite", help="SQL dialect for sql/all export")
+    p_ext.add_argument("--tables-only", action="store_true", help="Export only extracted tables when generating SQL")
     p_ext.add_argument("-r", "--recursive", action="store_true", help="Recurse into subdirectories")
     p_ext.add_argument("--chunk-tokens", type=int, default=220, help="Target tokens per RAG chunk")
     p_ext.set_defaults(func=cmd_extract)
+
+    p_sql = sub.add_parser("to-sql", help="Directly convert any supported file or directory into executable SQL")
+    p_sql.add_argument("path", help="File or directory path to convert")
+    p_sql.add_argument("-o", "--out", help="Output .sql file or directory (prints to stdout if omitted)")
+    p_sql.add_argument("--dialect", choices=["sqlite", "postgresql", "mysql"], default="sqlite", help="Target SQL dialect (default: sqlite)")
+    p_sql.add_argument("--prefix", default="", help="Optional SQL table name prefix")
+    p_sql.add_argument("--tables-only", action="store_true", help="Emit only extracted relational tables without DocuStruct metadata tables")
+    p_sql.add_argument("--drop", action="store_true", help="Include DROP TABLE IF EXISTS statements")
+    p_sql.add_argument("-r", "--recursive", action="store_true", help="Recurse into subdirectories")
+    p_sql.set_defaults(func=cmd_to_sql)
+
+    p_ask = sub.add_parser("ask", help="Run Hybrid RAG Q&A over the persisted SQLite corpus")
+    p_ask.add_argument("question", help="Natural-language question to answer")
+    p_ask.add_argument("--db", default="output/docustruct_corpus.db", help="Path to SQLite corpus DB")
+    p_ask.add_argument("--top-k", type=int, default=5, help="Number of RAG passages to retrieve")
+    p_ask.set_defaults(func=cmd_ask)
+
+    p_clu = sub.add_parser("cluster", help="Run Spherical K-Means++ clustering and anomaly detection on the corpus")
+    p_clu.add_argument("--db", default="output/docustruct_corpus.db", help="Path to SQLite corpus DB")
+    p_clu.add_argument("-k", type=int, default=None, help="Optional fixed cluster count (auto-tuned if omitted)")
+    p_clu.set_defaults(func=cmd_cluster)
+
+    p_trn = sub.add_parser("train", help="Train and persist the Multinomial Naive Bayes TF-IDF document classifier")
+    p_trn.add_argument("--datasets-dir", help="Optional cached open-source datasets directory to include in training")
+    p_trn.add_argument("-o", "--out", default="output/docustruct_classifier.json", help="Output path for trained model JSON")
+    p_trn.set_defaults(func=cmd_train)
 
     return parser
 

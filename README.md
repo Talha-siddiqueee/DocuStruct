@@ -43,9 +43,15 @@ flowchart LR
   - Weighted power-iteration PageRank (**TextRank**) keyphrase extraction and extractive summarization.
   - Entity & concept co-occurrence **Knowledge Graph** with centrality & component metrics.
   - Structure-aware **RAG Semantic Chunker** (JSONL export) and 4-axis **Extraction Fidelity Score** (`A–D` grade).
+- **Local AI & Machine Learning Engine (`ml/`):**
+  - **Trainable ML Classifier (`TrainableDocumentClassifier`):** Supervised TF-IDF + Multinomial Naive Bayes (`fit`/`partial_fit`/`save`/`load`) blended into a hybrid ensemble with explainable top predictive features.
+  - **Dense Semantic Vector RAG & Extractive Q&A (`SemanticEmbedder`):** Subword + n-gram local vector embeddings persisted in SQLite, fused with Okapi BM25 via Reciprocal Rank Fusion (`search_hybrid`), and intent-aware extractive Q&A with citations.
+  - **Unsupervised Clustering & Anomaly Detection:** Spherical K-Means++ document clustering with silhouette auto-tuning and Z-score/centroid-distance outlier flagging.
+  - **NER & Tone/Modality Analysis:** Contextual extraction of persons, organizations, and locations plus sentiment polarity, legal obligation density, and scientific hedging density.
 
 ### 4. Interfaces: Workbench UI, CLI, REST API & Persistent Corpus
-- **Interactive UI (`app.py`):** 4-page editorial workbench (`Dashboard`, `Document Workbench`, `Corpus History`, `System & API`) with batch upload, built-in sample quick-runners, custom JSON schema mapper, SVG knowledge graph rendering, table statistical profilers, BM25 corpus search, structural diff, and multi-format downloads.
+- **Interactive UI (`app.py`):** 5-page editorial workbench (`Dashboard`, `Document Workbench`, `Visualization Studio`, `Corpus History`, `System & API`) with batch upload, built-in sample quick-runners, custom JSON schema mapper, 21 interactive SVG charts & graphs (donuts, scatter plots, line/area trends, grouped bars, similarity heatmaps, fidelity radars, reading-order ribbons, lollipop charts, box-and-whisker quartiles, cluster bubble maps, and knowledge graphs), Hybrid RAG Q&A, structural diff, and multi-format downloads (including `.sql`).
+- **Multi-Format Exporters (`processing/exporters.py`):** Export Canonical IR JSON, Markdown, RAG JSONL, Table CSV, and executable **SQL (`.sql`)** scripts (`sqlite`, `postgresql`, `mysql`) with typed schemas.
 - **Persistent SQLite Corpus (`storage/repository.py`):** Stores `DocumentIR` payloads with SHA-256 deduplication cache, **Okapi BM25** passage search across all documents, cross-document entity linking, and unified structural/entity diffing.
 - **REST API Microservice (`api.py`):** Starlette + Uvicorn ASGI service with OpenAPI (`/openapi.json`), Swagger UI (`/docs`), `/health`, `/capabilities`, `/extract`, `/extract/batch`, `/extract/template`, `/corpus`, `/corpus/search`, and `/corpus/diff`.
 - **CLI & Benchmarks (`cli.py`, `benchmarks/`):** `doctor`, `extract`, `serve`, and `benchmark` (OCR CER/WER, classifier Precision/Recall/Macro-F1, and throughput latency).

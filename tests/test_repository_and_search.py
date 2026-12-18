@@ -46,6 +46,19 @@ class TestRepositorySearchAndSchema(unittest.TestCase):
             self.assertGreaterEqual(len(hits), 1)
             self.assertEqual(hits[0]["file_name"], "v2.txt")
 
+            # Semantic & Hybrid search + Extractive RAG Q&A
+            sem_hits = repo.search_semantic("Okapi ranking centrality", top_k=5)
+            self.assertGreaterEqual(len(sem_hits), 1)
+            hyb_hits = repo.search_hybrid("graph centrality architecture", top_k=5)
+            self.assertGreaterEqual(len(hyb_hits), 1)
+            qa = repo.answer_question("What does architecture use?", top_k=3)
+            self.assertIn("BM25", qa["answer"])
+            self.assertGreater(len(qa["citations"]), 0)
+
+            # Clustering & anomaly check
+            clu = repo.cluster_corpus()
+            self.assertGreaterEqual(clu["k"], 1)
+
             # Cross-document entity link (shared email team@acme.io)
             links = repo.get_entity_cross_links(min_docs=2)
             self.assertTrue(any(lk["normalized_value"] == "team@acme.io" for lk in links))

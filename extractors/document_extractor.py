@@ -18,7 +18,9 @@ from extractors.file_handler import FileHandler
 from extractors.image_extractor import ImageExtractor
 from extractors.pdf_extractor import PDFExtractor
 from extractors.text_extractor import TXTExtractor
-from processing.exporters import table_to_markdown, to_jsonl_chunks, to_markdown
+from ml.classifier import classify_hybrid
+from ml.nlp_enrichment import analyze_tone_and_modality, extract_named_entities
+from processing.exporters import table_to_markdown, to_jsonl_chunks, to_markdown, to_sql
 from processing.information_extractor import InformationExtractor
 from processing.scientific_analyzer import ScientificAnalyzer
 from processing.table_profiler import profile_table
@@ -314,6 +316,13 @@ class DocumentExtractor:
             entities=entities,
             ocr_confidence=ocr_conf,
         )
+        ml_classification = classify_hybrid(
+            cleaned_text,
+            file_extension=extension,
+            heuristic_probs=classification.get("probabilities"),
+        )
+        named_entities = extract_named_entities(cleaned_text)
+        tone_modality = analyze_tone_and_modality(cleaned_text)
         nlp_ms = round((time.perf_counter() - t_nlp_start) * 1000.0, 2)
         total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -322,6 +331,11 @@ class DocumentExtractor:
             "lexical": lexical,
             "keyphrases": textrank.get("keyphrases", []),
             "extractive_summary": textrank.get("extractive_summary", []),
+            "ml_insights": {
+                "hybrid_classification": ml_classification,
+                "named_entities": named_entities,
+                "tone_modality": tone_modality,
+            },
         }
         telemetry = {
             "timings_ms": {
@@ -370,6 +384,7 @@ class DocumentExtractor:
             "ir": ir_dict,
             "markdown": to_markdown(ir_dict),
             "chunks_jsonl": to_jsonl_chunks(ir_dict),
+            "sql": to_sql(ir_dict),
             "summary": {
                 "domain": classification["predicted_domain"],
                 "domain_confidence": classification["confidence"],
